@@ -78,23 +78,22 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1200,
     height: 800,
+    autoHideMenuBar:true,
+    icon:__dirname+'/assets/logo.png',
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
       preload: path.join(__dirname, 'preload.js'),
-      devTools: true
+      devTools: false
     }
   });
-
   mainWindow.loadFile('index.html');
-
   mainWindow.webContents.on('console-message', (event, level, message) => {
     if (message.includes('Autofill')) {
       event.preventDefault();
     }
   });
 }
-
 app.whenReady().then(async () => {
   const savedSession = loadSession();
 
@@ -314,7 +313,7 @@ ipcMain.handle('start-upload', async (event, { filePath, identifier }) => {
           // Determine content type based on file extension
           const ext = path.extname(fileName).toLowerCase();
           let contentType = 'application/octet-stream';
-          if (['.mp4', '.avi', '.mov', '.mkv'].includes(ext)) {
+          if (['.mp4', '.avi', '.mov', '.mkv']. includes(ext)) {
             contentType = 'video/mp4';
           } else if (['.mp3', '.wav', '.flac', '.m4a'].includes(ext)) {
             contentType = 'audio/mpeg';
@@ -368,9 +367,8 @@ ipcMain.handle('start-upload', async (event, { filePath, identifier }) => {
     await Promise.all(workers);
 
     console.log('Upload completed successfully');
-
     mainWindow.webContents.send('upload-complete', {
-      url: `https://archive.org/details/${identifier}/${fileName}`
+      url: `https://ia601704.us.archive.org/19/items/${identifier}/${fileName}`
     });
 
     return { success: true };
