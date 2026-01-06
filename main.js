@@ -241,24 +241,22 @@ ipcMain.handle('select-file', async () => {
   };
 });
 
-ipcMain.handle('start-upload', async (event, { filePath, identifier }) => {
+ipcMain.handle('start-upload', async (event, { filePath, identifier, originalName }) => {
   try {
-    console.log('Starting upload:', { filePath, identifier });
+    console.log('Starting upload:', { filePath, identifier, originalName });
     
     const stats = fs.statSync(filePath);
     const totalSize = stats.size;
-    const originalFileName = path.basename(filePath);
     
-    // Sanitize filename: replace spaces and special chars with underscores
-    const fileName = originalFileName
-      .replace(/[^\w\s.-]/g, '_')  // Replace special chars except word chars, spaces, dots, dashes
-      .replace(/\s+/g, '_')         // Replace spaces with underscores
-      .replace(/_+/g, '_');         // Replace multiple underscores with single
+    // Generate random unique filename
+    const fileExt = path.extname(filePath).toLowerCase();
+    const uniqueId = crypto.randomBytes(8).toString('hex'); // Generate 16-character random ID
+    const uniqueFileName = `${uniqueId}${fileExt}`; // e.g., "a3f8c1e5b2d7f4a9.mp4"
     
     const totalParts = Math.ceil(totalSize / CHUNK_SIZE);
 
-    console.log(`Original: ${originalFileName}`);
-    console.log(`Sanitized: ${fileName}`);
+    console.log(`Original: ${originalName}`);
+    console.log(`Unique Random Name: ${uniqueFileName}`);
     console.log(`Size: ${(totalSize / 1024 / 1024).toFixed(2)} MB, Parts: ${totalParts}`);
 
     const progress = {
@@ -282,8 +280,8 @@ ipcMain.handle('start-upload', async (event, { filePath, identifier }) => {
         try {
           const date = new Date().toUTCString();
           
-          // IMPORTANT: Use the sanitized filename in signature WITHOUT URL encoding
-          const stringToSign = `PUT\n\n\n${date}\n/${identifier}/${fileName}`;
+          // Use unique random filename in signature
+          const stringToSign = `PUT\n\n\n${date}\n/${identifier}/${uniqueFileName}`;
           
           console.log('String to sign:', stringToSign);
           
@@ -310,17 +308,17 @@ ipcMain.handle('start-upload', async (event, { filePath, identifier }) => {
             speed: speed.toFixed(2)
           });
 
-          // Determine content type based on file extension
-          const ext = path.extname(fileName).toLowerCase();
+          // Determine content type
+          const ext = path.extname(uniqueFileName).toLowerCase();
           let contentType = 'application/octet-stream';
-          if (['.mp4', '.avi', '.mov', '.mkv']. includes(ext)) {
+          if (['.mp4', '.avi', '.mov', '.mkv'].includes(ext)) {
             contentType = 'video/mp4';
           } else if (['.mp3', '.wav', '.flac', '.m4a'].includes(ext)) {
             contentType = 'audio/mpeg';
           }
 
-          // Use sanitized filename in URL (no URL encoding needed as we already removed special chars)
-          const uploadUrl = `https://s3.us.archive.org/${identifier}/${fileName}`;
+          // Use unique random filename in URL
+          const uploadUrl = `https://s3.us.archive.org/${identifier}/${uniqueFileName}`;
           console.log('Upload URL:', uploadUrl);
 
           const res = await fetch(uploadUrl, {
@@ -367,8 +365,12 @@ ipcMain.handle('start-upload', async (event, { filePath, identifier }) => {
     await Promise.all(workers);
 
     console.log('Upload completed successfully');
+    
+    // Send upload result with unique name to frontend
     mainWindow.webContents.send('upload-complete', {
-      url: `https://ia601704.us.archive.org/19/items/${identifier}/${fileName}`
+      uniqueFileName: uniqueFileName, // The random unique name
+      originalFileName: originalName, // The original name for display
+      url: `https://ia601704.us.archive.org/19/items/${identifier}/${uniqueFileName}`
     });
 
     return { success: true };
@@ -476,7 +478,7 @@ ipcMain.handle('db-create-file', async (event, { fileData }) => {
     // Add user_id to the file data
     const fileDataWithUser = {
       ...fileData,
-      user_id: currentUser.id,
+      user_id: user.id,
       uploaded_at: new Date().toISOString()
     };
     
@@ -524,5 +526,73 @@ ipcMain.handle('db-delete-file', async (event, { id }) => {
 
   } catch (err) {
     return { data: null, error: { message: err.message } };
+  }
+});
+/* ========== DOWNLOAD HANDLER ========== */
+ipcMain.handle('download-file', async (event, { url, originalName }) => {
+  try {
+    const mainWindow = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+    
+    if (!mainWindow) {
+      throw new Error('No window available');
+    }
+    
+    // Show save dialog with original name
+    const { filePath, canceled } = await dialog.showSaveDialog(mainWindow, {
+      defaultPath: originalName,
+      title: 'Save File',
+      filters: [
+        { name: 'All Files', extensions: ['*'] }
+      ]
+    });
+    
+    if (canceled || !filePath) {
+      return { success: false, canceled: true };
+    }
+    
+    console.log(`Downloading ${url} to ${filePath} as ${originalName}`);
+    
+    // Download the file with progress
+    const response = await fetch(url);
+    
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+    }
+    
+    const contentLength = response.headers.get('content-length');
+    const totalBytes = contentLength ? parseInt(contentLength) : 0;
+    
+    // Get the readable stream
+    const stream = response.body;
+    
+    // Create write stream
+    const fileStream = fs.createWriteStream(filePath);
+    
+    // Pipe the download stream to the file
+    await new Promise((resolve, reject) => {
+      stream.pipe(fileStream);
+      
+      stream.on('error', (err) => {
+        fileStream.close();
+        reject(err);
+      });
+      
+      fileStream.on('error', (err) => {
+        fileStream.close();
+        reject(err);
+      });
+      
+      fileStream.on('finish', () => {
+        fileStream.close();
+        resolve();
+      });
+    });
+    
+    console.log(`Download completed: ${filePath}`);
+    return { success: true, filePath };
+    
+  } catch (error) {
+    console.error('Download failed:', error);
+    return { success: false, error: error.message };
   }
 });

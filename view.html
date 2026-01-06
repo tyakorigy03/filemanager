@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>View File</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Plyr CSS & JS -->
+  <link rel="stylesheet" href="https://cdn.plyr.io/3.7.8/plyr.css" />
+  <script src="https://cdn.plyr.io/3.7.8/plyr.polyfilled.js"></script>
+
+  <!-- Viewer.js CSS & JS (for images) -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/viewerjs/1.10.5/viewer.min.css" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/viewerjs/1.10.5/viewer.min.js"></script>
+
+  <!-- PDF.js -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.14.305/pdf.min.js"></script>
+  
+  <style>
+    /* Additional styling for fullscreen video */
+    .plyr {
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    
+    .plyr--fullscreen-active video {
+      width: 100% !important;
+      height: 100% !important;
+    }
+  </style>
+</head>
+<body class="p-6 bg-gray-50">
+  <h1 id="fileName" class="text-2xl font-bold mb-4"></h1>
+
+  <div id="playerContainer" class="mb-4"></div>
+
+  <div class="flex gap-2">
+    <a id="downloadBtn" class="px-4 py-2 bg-green-600 text-white rounded hover:bg-green-700">Download</a>
+    <button id="shareBtn" class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700">Copy Link</button>
+  </div>
+
+  <script>
+    // Get file info from query params
+    const params = new URLSearchParams(window.location.search);
+    const name = params.get('name'); // This is the RANDOM name (e.g., "a3f8c1e5b2d7f4a9.mp4")
+    const url = params.get('url');
+    const originalName = params.get('originalName'); // Get the ORIGINAL name from URL params
+
+    // Display ORIGINAL name if available, otherwise fall back to random name
+    const displayName = originalName || name;
+    document.getElementById('fileName').textContent = displayName;
+
+    // Get file extension from ORIGINAL name for proper type detection
+    const displayExt = displayName.split('.').pop().toLowerCase();
+    
+    // Get actual file extension from URL (for media type detection)
+    const urlExt = url.split('.').pop().toLowerCase().split('?')[0];
+
+    const container = document.getElementById('playerContainer');
+    let player = null; // Declare player variable globally
+
+    // Video files - check based on URL extension
+    if (['mp4', 'webm', 'ogg', 'mov', 'avi', 'mkv'].includes(urlExt)) {
+      container.innerHTML = `
+        <div class="plyr__video-embed" id="player">
+          <video playsinline controls data-plyr-config='{"fullscreen": {"enabled": true, "fallback": true, "iosNative": true}}'>
+            <source src="${url}" type="video/${urlExt === 'ogg' ? 'ogg' : urlExt === 'webm' ? 'webm' : 'mp4'}" />
+          </video>
+        </div>
+      `;
+      
+      // Initialize Plyr with proper configuration
+      player = new Plyr('#player', {
+        fullscreen: {
+          enabled: true,
+          fallback: true,
+          iosNative: true
+        },
+        settings: ['quality', 'speed', 'loop'],
+        ratio: '16:9'
+      });
+
+    // Audio files
+    } else if (['mp3', 'wav', 'ogg', 'flac', 'm4a'].includes(urlExt)) {
+      container.innerHTML = `
+        <div id="player">
+          <audio controls>
+            <source src="${url}" type="audio/${urlExt}">
+          </audio>
+        </div>
+      `;
+      player = new Plyr('#player');
+
+    // Image files
+    } else if (['jpg','jpeg','png','gif','webp','bmp'].includes(urlExt)) {
+      container.innerHTML = `<img id="imageViewer" src="${url}" class="w-full max-w-xl rounded-lg" alt="${displayName}" />`;
+      const image = document.getElementById('imageViewer');
+      new Viewer(image, { 
+        toolbar: true, 
+        navbar: false,
+        fullscreen: true
+      });
+
+    // PDF files
+    } else if (urlExt === 'pdf') {
+      container.innerHTML = `<div id="pdfContainer" class="w-full max-w-2xl border rounded-lg overflow-auto" style="height:600px;"></div>`;
+      const pdfContainer = document.getElementById('pdfContainer');
+      pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.14.305/pdf.worker.min.js';
+      pdfjsLib.getDocument(url).promise.then(pdf => {
+        pdf.getPage(1).then(page => {
+          const scale = 1.5;
+          const viewport = page.getViewport({ scale });
+          const canvas = document.createElement('canvas');
+          const ctx = canvas.getContext('2d');
+          canvas.height = viewport.height;
+          canvas.width = viewport.width;
+          pdfContainer.appendChild(canvas);
+          page.render({ canvasContext: ctx, viewport });
+        });
+      });
+
+    // Other files
+    } else {
+      container.innerHTML = `
+        <div class="bg-white p-6 rounded-lg border border-gray-200">
+          <div class="flex items-center gap-3 mb-4">
+            <div class="w-12 h-12 bg-gray-100 rounded-lg flex items-center justify-center">
+              <span class="text-2xl">📄</span>
+            </div>
+            <div>
+              <h3 class="font-medium text-gray-900">${displayName}</h3>
+              <p class="text-sm text-gray-500">File type: .${displayExt}</p>
+            </div>
+          </div>
+          <p class="text-gray-600">Preview not available for this file type. You can download it to view the content.</p>
+        </div>
+      `;
+    }
+
+    // Download button - download with ORIGINAL name
+    // In view.html
+const downloadBtn = document.getElementById('downloadBtn');
+downloadBtn.onclick = async (e) => {
+  e.preventDefault();
+  
+  try {
+    // Check if we're in Electron
+    if (window.electronAPI && window.electronAPI.downloadFile) {
+      const result = await window.electronAPI.downloadFile({
+        url: url,
+        originalName: displayName
+      });
+      
+      if (result.success) {
+        console.log('File downloaded successfully:', result.filePath);
+        // Optionally show a success message
+        // alert(`File saved as: ${displayName}`);
+      } else if (!result.canceled) {
+        alert('Download failed: ' + (result.error || 'Unknown error'));
+      }
+    } else {
+     
+      alert(`If using the app, please use the desktop application for proper download with original filename.\n\nOtherwise, file will download as "${name}". Please rename it to "${displayName}" manually.`);
+      
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = displayName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
+  } catch (error) {
+    console.error('Download error:', error);
+    alert('Download failed: ' + error.message);
+  }
+};
+    // Share button - copy current URL to clipboard
+    const shareBtn = document.getElementById('shareBtn');
+    shareBtn.onclick = () => {
+      navigator.clipboard.writeText(window.location.href)
+        .then(() => alert('Link copied to clipboard!'))
+        .catch(() => alert('Failed to copy link.'));
+    };
+    
+    // Add keyboard shortcut for fullscreen (F key)
+    document.addEventListener('keydown', (e) => {
+      if ((e.key === 'f' || e.key === 'F') && player && player.elements.container) {
+        e.preventDefault();
+        player.fullscreen.toggle();
+      }
+    });
+  </script>
+</body>
+</html>
