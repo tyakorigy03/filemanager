@@ -1,7 +1,7 @@
 // ============================================
 // main.js - Electron Main Process
 // ============================================
-const { app, BrowserWindow, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog ,contextBridge, ipcRenderer} = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fetch = require('node-fetch');
@@ -248,16 +248,26 @@ ipcMain.handle('select-file', async () => {
   };
 });
 
-ipcMain.handle('start-upload', async (event, { filePath, identifier }) => {
+ipcMain.handle('start-upload', async (event, { filePath, identifier, originalName }) => {
   try {
-    console.log('Starting upload:', { filePath, identifier });
+    console.log('Starting upload:', { filePath, identifier, originalName });
     
     const stats = fs.statSync(filePath);
     const totalSize = stats.size;
-    const fileName = path.basename(filePath);
+    
+    // ============================================================
+    // 🚨 REMOVE THE SANITIZATION CODE - REPLACE WITH RANDOM NAME
+    // ============================================================
+    const fileExt = path.extname(filePath).toLowerCase();
+    const uniqueId = crypto.randomBytes(8).toString('hex'); // Generate 16-character random ID
+    const uniqueFileName = `${uniqueId}${fileExt}`; // e.g., "a3f8c1e5b2d7f4a9.mp4"
+    // ============================================================
+    
     const totalParts = Math.ceil(totalSize / CHUNK_SIZE);
 
-    console.log(`File: ${fileName}, Size: ${(totalSize / 1024 / 1024).toFixed(2)} MB, Parts: ${totalParts}`);
+    console.log(`Original: ${originalName}`);
+    console.log(`Unique Random Name: ${uniqueFileName}`); // Changed this log message
+    console.log(`Size: ${(totalSize / 1024 / 1024).toFixed(2)} MB, Parts: ${totalParts}`);
 
     const progress = {
       uploaded: 0,
@@ -279,12 +289,17 @@ ipcMain.handle('start-upload', async (event, { filePath, identifier }) => {
       while (attempt < MAX_RETRIES) {
         try {
           const date = new Date().toUTCString();
-          const stringToSign = `PUT\n\n\n${date}\n/${identifier}/${fileName}`;
+          
+          // Use UNIQUE RANDOM filename in signature
+          const stringToSign = `PUT\n\n\n${date}\n/${identifier}/${uniqueFileName}`;
+          
+          console.log('String to sign:', stringToSign);
+          
           const signature = crypto.createHmac("sha1", IA_SECRET_KEY)
             .update(stringToSign)
             .digest("base64");
 
-          // Read chunk into buffer instead of streaming to track progress accurately
+          // Read chunk into buffer
           const buffer = Buffer.alloc(chunkSize);
           const fd = fs.openSync(filePath, 'r');
           fs.readSync(fd, buffer, 0, chunkSize, start);
@@ -303,8 +318,8 @@ ipcMain.handle('start-upload', async (event, { filePath, identifier }) => {
             speed: speed.toFixed(2)
           });
 
-          // Determine content type based on file extension
-          const ext = path.extname(fileName).toLowerCase();
+          // Determine content type
+          const ext = path.extname(uniqueFileName).toLowerCase();
           let contentType = 'application/octet-stream';
           if (['.mp4', '.avi', '.mov', '.mkv'].includes(ext)) {
             contentType = 'video/mp4';
@@ -312,7 +327,11 @@ ipcMain.handle('start-upload', async (event, { filePath, identifier }) => {
             contentType = 'audio/mpeg';
           }
 
-          const res = await fetch(`https://s3.us.archive.org/${identifier}/${fileName}`, {
+          // Use UNIQUE RANDOM filename in URL
+          const uploadUrl = `https://s3.us.archive.org/${identifier}/${uniqueFileName}`;
+          console.log('Upload URL:', uploadUrl);
+
+          const res = await fetch(uploadUrl, {
             method: "PUT",
             headers: {
               Authorization: `LOW ${IA_ACCESS_KEY}:${signature}`,
@@ -356,9 +375,12 @@ ipcMain.handle('start-upload', async (event, { filePath, identifier }) => {
     await Promise.all(workers);
 
     console.log('Upload completed successfully');
-
+    
+    // Send upload result with unique name to frontend
     mainWindow.webContents.send('upload-complete', {
-      url: `https://archive.org/details/${identifier}/${fileName}`
+      uniqueFileName: uniqueFileName, // The random unique name
+      originalFileName: originalName, // The original name for display
+      url: `https://ia601704.us.archive.org/19/items/${identifier}/${uniqueFileName}`
     });
 
     return { success: true };
@@ -489,5 +511,75 @@ ipcMain.handle('db-delete-file', async (event, { id }) => {
 
   } catch (err) {
     return { data: null, error: { message: err.message } };
+  }
+});
+
+
+contextBridge.exposeInMainWorld('electronAPI', {
+
+  /* ================= FILE OPERATIONS ================= */
+  selectFile: () => ipcRenderer.invoke('select-file'),
+  
+  startUpload: (data) => ipcRenderer.invoke('start-upload', data),
+  
+  // Add this download function
+  downloadFile: ({ url, originalName }) =>
+    ipcRenderer.invoke('download-file', { url, originalName }),
+
+  onUploadProgress: (callback) => {
+    const listener = (_, data) => callback(data);
+    ipcRenderer.on('upload-progress', listener);
+    return () => ipcRenderer.removeListener('upload-progress', listener);
+  },
+
+  onUploadComplete: (callback) => {
+    const listener = (_, data) => callback(data);
+    ipcRenderer.on('upload-complete', listener);
+    return () => ipcRenderer.removeListener('upload-complete', listener);
+  },
+
+  onUploadError: (callback) => {
+    const listener = (_, data) => callback(data);
+    ipcRenderer.on('upload-error', listener);
+    return () => ipcRenderer.removeListener('upload-error', listener);
+  },
+
+  /* ================= AUTH ================= */
+  auth: {
+    signup: ({ email, password, fullName }) =>
+      ipcRenderer.invoke('auth-signup', { email, password, fullName }),
+
+    login: ({ email, password }) =>
+      ipcRenderer.invoke('auth-login', { email, password }),
+
+    logout: () =>
+      ipcRenderer.invoke('auth-logout'),
+
+    getUser: () =>
+      ipcRenderer.invoke('auth-get-user'),
+
+    updateProfile: ({ fullName }) =>
+      ipcRenderer.invoke('auth-update-profile', { fullName })
+  },
+
+  /* ================= DATABASE ================= */
+  db: {
+    getFolders: () =>
+      ipcRenderer.invoke('db-get-folders'),
+
+    createFolder: ({ name }) =>
+      ipcRenderer.invoke('db-create-folder', { name }),
+
+    deleteFolder: ({ id }) =>
+      ipcRenderer.invoke('db-delete-folder', { id }),
+
+    getFiles: () =>
+      ipcRenderer.invoke('db-get-files'),
+
+    createFile: ({ fileData }) =>
+      ipcRenderer.invoke('db-create-file', { fileData }),
+
+    deleteFile: ({ id }) =>
+      ipcRenderer.invoke('db-delete-file', { id })
   }
 });

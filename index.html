@@ -489,13 +489,14 @@ function setupUploadListeners() {
       }
     });
 
-    window.electronAPI.onUploadComplete(async data => {
-      await saveFileMetadata(data.url);
-      if (uploadBtn) uploadBtn.disabled = false;
-      showUploadStatus('success', 'Upload completed!');
-      loadFiles();
-      updateStorage();
-    });
+    // In your setupUploadListeners function
+window.electronAPI.onUploadComplete(async (data) => {
+  await saveFileMetadata(data); // Pass the entire data object
+  if (uploadBtn) uploadBtn.disabled = false;
+  showUploadStatus('success', 'Upload completed!');
+  loadFiles();
+  updateStorage();
+});
 
     window.electronAPI.onUploadError(err => {
       if (uploadBtn) uploadBtn.disabled = false;
@@ -731,7 +732,7 @@ function renderFiles() {
   const q = searchInput ? searchInput.value.toLowerCase() : '';
   const rows = allFiles.filter(f =>
     (!currentFolder || f.folder_id === currentFolder) &&
-    f.name.toLowerCase().includes(q)
+    (f.original_name || f.name).toLowerCase().includes(q) // Search by original name
   );
 
   if (rows.length === 0) {
@@ -751,9 +752,9 @@ function renderFiles() {
     <tr class="file-item">
       <td class="px-6 py-4">
         <div class="flex items-center gap-3">
-          <i data-lucide="${getFileIcon(f.name)}" class="w-5 h-5 text-gray-400"></i>
+          <i data-lucide="${getFileIcon(f.original_name || f.name)}" class="w-5 h-5 text-gray-400"></i>
           <div>
-            <div class="font-medium text-gray-900">${f.name}</div>
+            <div class="font-medium text-gray-900">${f.original_name || f.name}</div>
             <div class="text-xs text-gray-500">${f.ia_identifier || 'No identifier'}</div>
           </div>
         </div>
@@ -770,7 +771,8 @@ function renderFiles() {
       <td class="px-6 py-4 text-sm text-gray-700">${new Date(f.uploaded_at).toLocaleDateString()}</td>
       <td class="px-6 py-4">
         <div class="flex items-center gap-2">
-          <a href="${f.ia_path}" target="_blank" class="inline-flex items-center gap-1 px-3 py-1 text-sm bg-green-50 hover:bg-green-100 text-green-700 rounded transition">
+          <a href="view.html?name=${encodeURIComponent(f.name)}&url=${encodeURIComponent(f.ia_path)}&originalName=${encodeURIComponent(f.original_name || f.name)}" 
+           target="_blank"  class="inline-flex items-center gap-1 px-3 py-1 text-sm bg-green-50 hover:bg-green-100 text-green-700 rounded transition">
             <i data-lucide="external-link" class="w-3 h-3"></i>
             View
           </a>
@@ -884,11 +886,12 @@ async function handleUpload(e) {
   
   const identifierValue = identifier.value.trim();
   if (!identifierValue) {
-    alert('Please enter an streamboxid identifier');
+    alert('Please enter an streambox identifier');
     return;
   }
 
   pendingUploadMeta = {
+    originalName: selectedFile.name, // Store original name
     description: description.value,
     folderId: folderSelect.value || null
   };
@@ -900,7 +903,8 @@ async function handleUpload(e) {
   try {
     await window.electronAPI.startUpload({
       filePath: selectedFile.path,
-      identifier: identifierValue
+      identifier: identifierValue,
+      originalName: selectedFile.name // Pass original name to backend
     });
   } catch (error) {
     uploadBtn.disabled = false;
@@ -908,21 +912,23 @@ async function handleUpload(e) {
   }
 }
 
-async function saveFileMetadata(iaPath) {
-  console.log('saving file',iaPath);
+async function saveFileMetadata(uploadResult) {
+  console.log('Saving file metadata with RANDOM NAME:', uploadResult);
   
   try {
     await window.electronAPI.db.createFile({
       fileData: {
-        name: selectedFile.name,
-        ia_path: iaPath,
+        name: uploadResult.uniqueFileName, // This should be the random name like "a3f8c1e5b2d7f4a9.mp4"
+        original_name: pendingUploadMeta.originalName, // This is the original name
+        ia_path: uploadResult.url,
         ia_identifier: identifier.value,
         description: pendingUploadMeta.description,
         folder_id: pendingUploadMeta.folderId,
         size: selectedFile.size
       }
     });
-    console.log('file saved success fully');
+    console.log('File saved successfully with random name');
+    
     // Reset form
     selectedFile = null;
     filePath.value = '';
